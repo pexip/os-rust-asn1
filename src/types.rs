@@ -15,7 +15,7 @@ use core::num::{
 use crate::writer::Writer;
 use crate::{
     parse, parse_single, BitString, ObjectIdentifier, OwnedBitString, ParseError, ParseErrorKind,
-    ParseLocation, ParseResult, Parser, Tag, WriteBuf, WriteResult,
+    ParseLocation, ParseResult, Parser, Tag, WriteBuf, WriteError, WriteResult,
 };
 
 /// Any type that can be parsed as DER ASN.1.
@@ -70,11 +70,16 @@ impl<'a, T: SimpleAsn1Readable<'a>> SimpleAsn1Readable<'a> for Box<T> {
 
 /// Any type that can be written as DER ASN.1.
 pub trait Asn1Writable: Sized {
+    /// The error type returned by write operations.
+    // TODO: add a `= WriteError` default once
+    // https://github.com/rust-lang/rust/issues/29661 is stabilized.
+    type Error: From<WriteError>;
+
     /// Write this value to the given writer.
     ///
     /// This method should write the complete ASN.1 encoding of this value,
     /// including the tag, length, and content bytes.
-    fn write(&self, dest: &mut Writer<'_>) -> WriteResult;
+    fn write(&self, dest: &mut Writer<'_>) -> Result<(), Self::Error>;
 
     /// Get the complete encoded length (tag + length + content), if it can be
     /// calculated efficiently.
@@ -87,6 +92,11 @@ pub trait Asn1Writable: Sized {
 
 /// Types with a fixed-tag that can be written as DER ASN.1.
 pub trait SimpleAsn1Writable: Sized {
+    /// The error type returned by write operations.
+    // TODO: add a `= WriteError` default once
+    // https://github.com/rust-lang/rust/issues/29661 is stabilized.
+    type Error: From<WriteError>;
+
     /// The ASN.1 tag that this type uses when writing.
     const TAG: Tag;
 
@@ -94,7 +104,7 @@ pub trait SimpleAsn1Writable: Sized {
     ///
     /// This method should write only the value bytes (without the tag and
     /// length) to the buffer.
-    fn write_data(&self, dest: &mut WriteBuf) -> WriteResult;
+    fn write_data(&self, dest: &mut WriteBuf) -> Result<(), Self::Error>;
 
     /// Get the length of the data content (without tag and length bytes) if it
     /// can be calculated efficiently.
@@ -120,11 +130,16 @@ pub trait Asn1DefinedByReadable<'a, T: Asn1Readable<'a>>: Sized {
 ///
 /// `T` is the type of the `DEFINED BY` field (nearly always `ObjectIdentifier`).
 pub trait Asn1DefinedByWritable<T: Asn1Writable>: Sized {
+    /// The error type returned by write operations.
+    // TODO: add a `= WriteError` default once
+    // https://github.com/rust-lang/rust/issues/29661 is stabilized.
+    type Error: From<WriteError>;
+
     /// Get a reference to the `DEFINED BY` value.
     fn item(&self) -> &T;
 
     /// Write this value to the given writer.
-    fn write(&self, dest: &mut Writer<'_>) -> WriteResult;
+    fn write(&self, dest: &mut Writer<'_>) -> Result<(), Self::Error>;
 
     /// Get the complete encoded length (tag + length + content), if it can be
     /// calculated efficiently.
@@ -136,8 +151,10 @@ pub trait Asn1DefinedByWritable<T: Asn1Writable>: Sized {
 }
 
 impl<T: SimpleAsn1Writable> Asn1Writable for T {
+    type Error = T::Error;
+
     #[inline]
-    fn write(&self, w: &mut Writer<'_>) -> WriteResult {
+    fn write(&self, w: &mut Writer<'_>) -> Result<(), Self::Error> {
         w.write_tlv(Self::TAG, self.data_length(), move |dest| {
             self.write_data(dest)
         })
@@ -149,8 +166,9 @@ impl<T: SimpleAsn1Writable> Asn1Writable for T {
 }
 
 impl<T: SimpleAsn1Writable> SimpleAsn1Writable for &T {
+    type Error = T::Error;
     const TAG: Tag = T::TAG;
-    fn write_data(&self, dest: &mut WriteBuf) -> WriteResult {
+    fn write_data(&self, dest: &mut WriteBuf) -> Result<(), Self::Error> {
         T::write_data(self, dest)
     }
 
@@ -160,8 +178,9 @@ impl<T: SimpleAsn1Writable> SimpleAsn1Writable for &T {
 }
 
 impl<T: SimpleAsn1Writable> SimpleAsn1Writable for Box<T> {
+    type Error = T::Error;
     const TAG: Tag = T::TAG;
-    fn write_data(&self, dest: &mut WriteBuf) -> WriteResult {
+    fn write_data(&self, dest: &mut WriteBuf) -> Result<(), Self::Error> {
         T::write_data(self, dest)
     }
 
@@ -191,6 +210,10 @@ impl<'a> Tlv<'a> {
     pub fn tag(&self) -> Tag {
         self.tag
     }
+    /// The DER encoded tag.
+    pub fn tag_bytes(&self) -> &'a [u8] {
+        &self.full_data[..self.tag.encoded_length()]
+    }
     /// The value portion of the TLV.
     pub fn data(&self) -> &'a [u8] {
         self.data
@@ -217,6 +240,8 @@ impl<'a> Asn1Readable<'a> for Tlv<'a> {
     }
 }
 impl Asn1Writable for Tlv<'_> {
+    type Error = WriteError;
+
     #[inline]
     fn write(&self, w: &mut Writer<'_>) -> WriteResult {
         w.write_tlv(self.tag, Some(self.data.len()), move |dest| {
@@ -230,6 +255,8 @@ impl Asn1Writable for Tlv<'_> {
 }
 
 impl Asn1Writable for &Tlv<'_> {
+    type Error = WriteError;
+
     #[inline]
     fn write(&self, w: &mut Writer<'_>) -> WriteResult {
         Tlv::write(self, w)
@@ -257,6 +284,7 @@ impl SimpleAsn1Readable<'_> for Null {
 }
 
 impl SimpleAsn1Writable for Null {
+    type Error = WriteError;
     const TAG: Tag = Tag::primitive(0x05);
     #[inline]
     fn write_data(&self, _dest: &mut WriteBuf) -> WriteResult {
@@ -280,6 +308,7 @@ impl SimpleAsn1Readable<'_> for bool {
 }
 
 impl SimpleAsn1Writable for bool {
+    type Error = WriteError;
     const TAG: Tag = Tag::primitive(0x1);
     fn write_data(&self, dest: &mut WriteBuf) -> WriteResult {
         if *self {
@@ -302,6 +331,7 @@ impl<'a> SimpleAsn1Readable<'a> for &'a [u8] {
 }
 
 impl SimpleAsn1Writable for &[u8] {
+    type Error = WriteError;
     const TAG: Tag = Tag::primitive(0x04);
     fn write_data(&self, dest: &mut WriteBuf) -> WriteResult {
         dest.push_slice(self)
@@ -321,6 +351,7 @@ impl<const N: usize> SimpleAsn1Readable<'_> for [u8; N] {
 }
 
 impl<const N: usize> SimpleAsn1Writable for [u8; N] {
+    type Error = WriteError;
     const TAG: Tag = Tag::primitive(0x04);
     fn write_data(&self, dest: &mut WriteBuf) -> WriteResult {
         dest.push_slice(self)
@@ -358,8 +389,9 @@ impl<'a, T: Asn1Readable<'a>> SimpleAsn1Readable<'a> for OctetStringEncoded<T> {
 }
 
 impl<T: Asn1Writable> SimpleAsn1Writable for OctetStringEncoded<T> {
+    type Error = T::Error;
     const TAG: Tag = Tag::primitive(0x04);
-    fn write_data(&self, dest: &mut WriteBuf) -> WriteResult {
+    fn write_data(&self, dest: &mut WriteBuf) -> Result<(), Self::Error> {
         self.0.write(&mut Writer::new(dest))
     }
 
@@ -433,6 +465,7 @@ impl<'a> SimpleAsn1Readable<'a> for PrintableString<'a> {
 }
 
 impl SimpleAsn1Writable for PrintableString<'_> {
+    type Error = WriteError;
     const TAG: Tag = Tag::primitive(0x13);
     fn write_data(&self, dest: &mut WriteBuf) -> WriteResult {
         dest.push_slice(self.0.as_bytes())
@@ -486,6 +519,7 @@ impl<'a> SimpleAsn1Readable<'a> for IA5String<'a> {
     }
 }
 impl SimpleAsn1Writable for IA5String<'_> {
+    type Error = WriteError;
     const TAG: Tag = Tag::primitive(0x16);
     fn write_data(&self, dest: &mut WriteBuf) -> WriteResult {
         dest.push_slice(self.0.as_bytes())
@@ -523,6 +557,7 @@ impl<'a> SimpleAsn1Readable<'a> for Utf8String<'a> {
     }
 }
 impl SimpleAsn1Writable for Utf8String<'_> {
+    type Error = WriteError;
     const TAG: Tag = Tag::primitive(0x0c);
     fn write_data(&self, dest: &mut WriteBuf) -> WriteResult {
         dest.push_slice(self.0.as_bytes())
@@ -582,6 +617,7 @@ impl<'a> SimpleAsn1Readable<'a> for VisibleString<'a> {
     }
 }
 impl SimpleAsn1Writable for VisibleString<'_> {
+    type Error = WriteError;
     const TAG: Tag = Tag::primitive(0x1a);
     fn write_data(&self, dest: &mut WriteBuf) -> WriteResult {
         dest.push_slice(self.0.as_bytes())
@@ -636,6 +672,7 @@ impl<'a> SimpleAsn1Readable<'a> for BMPString<'a> {
     }
 }
 impl SimpleAsn1Writable for BMPString<'_> {
+    type Error = WriteError;
     const TAG: Tag = Tag::primitive(0x1e);
     fn write_data(&self, dest: &mut WriteBuf) -> WriteResult {
         dest.push_slice(self.as_utf16_be_bytes())
@@ -690,6 +727,7 @@ impl<'a> SimpleAsn1Readable<'a> for UniversalString<'a> {
     }
 }
 impl SimpleAsn1Writable for UniversalString<'_> {
+    type Error = WriteError;
     const TAG: Tag = Tag::primitive(0x1c);
     fn write_data(&self, dest: &mut WriteBuf) -> WriteResult {
         dest.push_slice(self.as_utf32_be_bytes())
@@ -697,6 +735,31 @@ impl SimpleAsn1Writable for UniversalString<'_> {
 
     fn data_length(&self) -> Option<usize> {
         Some(self.as_utf32_be_bytes().len())
+    }
+}
+
+fn bigint_bit_length(data: &[u8]) -> usize {
+    if data[0] & 0x80 == 0 {
+        // Non-negative: strip the 0x00 sign byte if present.
+        let data = if data[0] == 0x00 { &data[1..] } else { data };
+        match data.first() {
+            None => 0,
+            Some(&b) => (data.len() - 1) * 8 + (8 - b.leading_zeros() as usize),
+        }
+    } else {
+        // Negative: bit length of the magnitude.
+        // Inverting gives |x| − 1; its bit length matches the
+        // magnitude's except when |x| is a power of two.
+        let skip = data.iter().take_while(|&&b| b == 0xff).count();
+        if skip == data.len() {
+            return 1; // -1
+        }
+        let inv = !data[skip];
+        let bits = (data.len() - skip - 1) * 8 + (8 - inv.leading_zeros() as usize);
+        // |x| is a power of two iff |x| − 1 is all ones in binary.
+        let pow2 =
+            inv.count_zeros() == inv.leading_zeros() && data[skip + 1..].iter().all(|&b| b == 0x00);
+        bits + pow2 as usize
     }
 }
 
@@ -746,6 +809,7 @@ macro_rules! impl_asn1_element_for_int {
             }
         }
         impl SimpleAsn1Writable for $t {
+            type Error = WriteError;
             const TAG: Tag = Tag::primitive(0x02);
             fn write_data(&self, dest: &mut WriteBuf) -> WriteResult {
                 let num_bytes = self.data_length().unwrap() as u32;
@@ -773,6 +837,7 @@ macro_rules! impl_asn1_element_for_int {
 macro_rules! impl_asn1_write_for_nonzero_int {
     ($t:ty, $inner_type:ty) => {
         impl SimpleAsn1Writable for $t {
+            type Error = WriteError;
             const TAG: Tag = <$inner_type as SimpleAsn1Writable>::TAG;
 
             fn write_data(&self, dest: &mut WriteBuf) -> WriteResult {
@@ -837,6 +902,7 @@ impl<'a> SimpleAsn1Readable<'a> for BigUint<'a> {
     }
 }
 impl SimpleAsn1Writable for BigUint<'_> {
+    type Error = WriteError;
     const TAG: Tag = Tag::primitive(0x02);
     fn write_data(&self, dest: &mut WriteBuf) -> WriteResult {
         dest.push_slice(self.as_bytes())
@@ -879,6 +945,7 @@ impl SimpleAsn1Readable<'_> for OwnedBigUint {
     }
 }
 impl SimpleAsn1Writable for OwnedBigUint {
+    type Error = WriteError;
     const TAG: Tag = Tag::primitive(0x02);
     fn write_data(&self, dest: &mut WriteBuf) -> WriteResult {
         dest.push_slice(self.as_bytes())
@@ -918,6 +985,12 @@ impl<'a> BigInt<'a> {
     pub fn is_negative(&self) -> bool {
         self.data[0] & 0x80 == 0x80
     }
+
+    /// Returns the number of significant bits in the integer's
+    /// magnitude (absolute value). Returns 0 for a value of 0.
+    pub fn bit_length(&self) -> usize {
+        bigint_bit_length(self.data)
+    }
 }
 
 impl<'a> SimpleAsn1Readable<'a> for BigInt<'a> {
@@ -927,6 +1000,7 @@ impl<'a> SimpleAsn1Readable<'a> for BigInt<'a> {
     }
 }
 impl SimpleAsn1Writable for BigInt<'_> {
+    type Error = WriteError;
     const TAG: Tag = Tag::primitive(0x02);
     fn write_data(&self, dest: &mut WriteBuf) -> WriteResult {
         dest.push_slice(self.as_bytes())
@@ -964,6 +1038,12 @@ impl OwnedBigInt {
     pub fn is_negative(&self) -> bool {
         self.data[0] & 0x80 == 0x80
     }
+
+    /// Returns the number of significant bits in the integer's
+    /// magnitude (absolute value). Returns 0 for a value of 0.
+    pub fn bit_length(&self) -> usize {
+        bigint_bit_length(&self.data)
+    }
 }
 
 impl SimpleAsn1Readable<'_> for OwnedBigInt {
@@ -973,6 +1053,7 @@ impl SimpleAsn1Readable<'_> for OwnedBigInt {
     }
 }
 impl SimpleAsn1Writable for OwnedBigInt {
+    type Error = WriteError;
     const TAG: Tag = Tag::primitive(0x02);
     fn write_data(&self, dest: &mut WriteBuf) -> WriteResult {
         dest.push_slice(self.as_bytes())
@@ -990,6 +1071,7 @@ impl<'a> SimpleAsn1Readable<'a> for ObjectIdentifier {
     }
 }
 impl SimpleAsn1Writable for ObjectIdentifier {
+    type Error = WriteError;
     const TAG: Tag = Tag::primitive(0x06);
     fn write_data(&self, dest: &mut WriteBuf) -> WriteResult {
         dest.push_slice(self.as_der())
@@ -1010,6 +1092,7 @@ impl<'a> SimpleAsn1Readable<'a> for BitString<'a> {
     }
 }
 impl SimpleAsn1Writable for BitString<'_> {
+    type Error = WriteError;
     const TAG: Tag = Tag::primitive(0x03);
     fn write_data(&self, dest: &mut WriteBuf) -> WriteResult {
         dest.push_byte(self.padding_bits())?;
@@ -1028,6 +1111,7 @@ impl<'a> SimpleAsn1Readable<'a> for OwnedBitString {
     }
 }
 impl SimpleAsn1Writable for OwnedBitString {
+    type Error = WriteError;
     const TAG: Tag = Tag::primitive(0x03);
     fn write_data(&self, dest: &mut WriteBuf) -> WriteResult {
         self.as_bitstring().write_data(dest)
@@ -1220,6 +1304,7 @@ impl SimpleAsn1Readable<'_> for UtcTime {
 }
 
 impl SimpleAsn1Writable for UtcTime {
+    type Error = WriteError;
     const TAG: Tag = Tag::primitive(0x17);
     fn write_data(&self, dest: &mut WriteBuf) -> WriteResult {
         let dt = self.as_datetime();
@@ -1279,6 +1364,7 @@ impl SimpleAsn1Readable<'_> for X509GeneralizedTime {
 }
 
 impl SimpleAsn1Writable for X509GeneralizedTime {
+    type Error = WriteError;
     const TAG: Tag = Tag::primitive(0x18);
     fn write_data(&self, dest: &mut WriteBuf) -> WriteResult {
         let dt = self.as_datetime();
@@ -1387,6 +1473,7 @@ impl SimpleAsn1Readable<'_> for GeneralizedTime {
 }
 
 impl SimpleAsn1Writable for GeneralizedTime {
+    type Error = WriteError;
     const TAG: Tag = Tag::primitive(0x18);
     fn write_data(&self, dest: &mut WriteBuf) -> WriteResult {
         let dt = self.as_datetime();
@@ -1453,6 +1540,7 @@ impl<'a> SimpleAsn1Readable<'a> for Enumerated {
 }
 
 impl SimpleAsn1Writable for Enumerated {
+    type Error = WriteError;
     const TAG: Tag = Tag::primitive(0xa);
 
     fn write_data(&self, dest: &mut WriteBuf) -> WriteResult {
@@ -1479,8 +1567,10 @@ impl<'a, T: Asn1Readable<'a>> Asn1Readable<'a> for Option<T> {
 }
 
 impl<T: Asn1Writable> Asn1Writable for Option<T> {
+    type Error = T::Error;
+
     #[inline]
-    fn write(&self, w: &mut Writer<'_>) -> WriteResult {
+    fn write(&self, w: &mut Writer<'_>) -> Result<(), Self::Error> {
         if let Some(v) = self {
             w.write_element(v)
         } else {
@@ -1542,9 +1632,11 @@ macro_rules! declare_choice {
 
         impl<
             $(
-                $number: Asn1Writable,
+                $number: Asn1Writable<Error = WriteError>,
             )+
         > Asn1Writable for $count<$($number,)+> {
+            type Error = WriteError;
+
             fn write(&self, w: &mut Writer<'_>) -> WriteResult {
                 match self {
                     $(
@@ -1603,6 +1695,7 @@ impl<'a> SimpleAsn1Readable<'a> for Sequence<'a> {
     }
 }
 impl SimpleAsn1Writable for Sequence<'_> {
+    type Error = WriteError;
     const TAG: Tag = Tag::constructed(0x10);
     #[inline]
     fn write_data(&self, data: &mut WriteBuf) -> WriteResult {
@@ -1616,21 +1709,22 @@ impl SimpleAsn1Writable for Sequence<'_> {
 
 /// Writes an ASN.1 `SEQUENCE` using a callback that writes the inner
 /// elements.
-pub struct SequenceWriter<'a> {
-    f: &'a dyn Fn(&mut Writer<'_>) -> WriteResult,
+pub struct SequenceWriter<'a, E: From<WriteError> = WriteError> {
+    f: &'a dyn Fn(&mut Writer<'_>) -> Result<(), E>,
 }
 
-impl<'a> SequenceWriter<'a> {
+impl<'a, E: From<WriteError>> SequenceWriter<'a, E> {
     #[inline]
-    pub fn new(f: &'a dyn Fn(&mut Writer<'_>) -> WriteResult) -> Self {
+    pub fn new(f: &'a dyn Fn(&mut Writer<'_>) -> Result<(), E>) -> Self {
         SequenceWriter { f }
     }
 }
 
-impl SimpleAsn1Writable for SequenceWriter<'_> {
+impl<E: From<WriteError>> SimpleAsn1Writable for SequenceWriter<'_, E> {
+    type Error = E;
     const TAG: Tag = Tag::constructed(0x10);
     #[inline]
-    fn write_data(&self, dest: &mut WriteBuf) -> WriteResult {
+    fn write_data(&self, dest: &mut WriteBuf) -> Result<(), E> {
         (self.f)(&mut Writer::new(dest))
     }
 
@@ -1773,8 +1867,9 @@ impl<
         const MAXIMUM_LEN: usize,
     > SimpleAsn1Writable for SequenceOf<'a, T, MINIMUM_LEN, MAXIMUM_LEN>
 {
+    type Error = <T as Asn1Writable>::Error;
     const TAG: Tag = Tag::constructed(0x10);
-    fn write_data(&self, dest: &mut WriteBuf) -> WriteResult {
+    fn write_data(&self, dest: &mut WriteBuf) -> Result<(), Self::Error> {
         let mut w = Writer::new(dest);
         for el in self.clone() {
             w.write_element(&el)?;
@@ -1806,8 +1901,9 @@ impl<T, V: Borrow<[T]>> SequenceOfWriter<'_, T, V> {
 }
 
 impl<T: Asn1Writable, V: Borrow<[T]>> SimpleAsn1Writable for SequenceOfWriter<'_, T, V> {
+    type Error = T::Error;
     const TAG: Tag = Tag::constructed(0x10);
-    fn write_data(&self, dest: &mut WriteBuf) -> WriteResult {
+    fn write_data(&self, dest: &mut WriteBuf) -> Result<(), Self::Error> {
         let mut w = Writer::new(dest);
         for el in self.vals.borrow() {
             w.write_element(el)?;
@@ -1819,6 +1915,148 @@ impl<T: Asn1Writable, V: Borrow<[T]>> SimpleAsn1Writable for SequenceOfWriter<'_
     fn data_length(&self) -> Option<usize> {
         let vals = self.vals.borrow();
         vals.iter().map(|v| v.encoded_length()).sum()
+    }
+}
+
+/// Validates that TLV elements in a SET are in DER canonical order.
+/// Calls `per_element` for each successfully read TLV, passing the
+/// element and its zero-based index.
+fn validate_set_ordering<'a>(
+    p: &mut Parser<'a>,
+    mut per_element: impl FnMut(Tlv<'a>, usize) -> ParseResult<()>,
+) -> ParseResult<()> {
+    let mut last_element: Option<Tlv<'a>> = None;
+    let mut i = 0;
+    while !p.is_empty() {
+        let el = p
+            .read_tlv()
+            .map_err(|e| e.add_location(ParseLocation::Index(i)))?;
+        if let Some(last_el) = last_element {
+            if el.full_data < last_el.full_data {
+                return Err(ParseError::new(ParseErrorKind::InvalidSetOrdering)
+                    .add_location(ParseLocation::Index(i)));
+            }
+        }
+        last_element = Some(el);
+        per_element(el, i)?;
+        i += 1;
+    }
+    Ok(())
+}
+
+/// Represents an ASN.1 `SET`.
+///
+/// By itself, this merely indicates a sequence of bytes that are claimed to
+/// form an ASN1 set. In almost any circumstance, you'll want to
+/// immediately call `Set.parse` on this value to decode the actual
+/// contents therein.
+#[derive(Debug, PartialEq, Hash, Clone, Eq)]
+pub struct Set<'a> {
+    data: &'a [u8],
+}
+
+impl<'a> Set<'a> {
+    #[inline]
+    pub(crate) fn new(data: &'a [u8]) -> Set<'a> {
+        Set { data }
+    }
+
+    /// Parses the contents of the `Set`. Behaves the same as the module-level `parse`
+    /// function.
+    pub fn parse<T, E: From<ParseError>, F: Fn(&mut Parser<'a>) -> Result<T, E>>(
+        self,
+        f: F,
+    ) -> Result<T, E> {
+        parse(self.data, f)
+    }
+}
+
+impl<'a> SimpleAsn1Readable<'a> for Set<'a> {
+    const TAG: Tag = Tag::constructed(0x11);
+    #[inline]
+    fn parse_data(data: &'a [u8]) -> ParseResult<Set<'a>> {
+        parse(data, |p| validate_set_ordering(p, |_, _| Ok(())))?;
+        Ok(Set::new(data))
+    }
+}
+impl SimpleAsn1Writable for Set<'_> {
+    type Error = WriteError;
+    const TAG: Tag = Tag::constructed(0x11);
+    #[inline]
+    fn write_data(&self, data: &mut WriteBuf) -> WriteResult {
+        data.push_slice(self.data)
+    }
+
+    fn data_length(&self) -> Option<usize> {
+        Some(self.data.len())
+    }
+}
+
+/// Writes an ASN.1 `SET` using a callback that writes the inner
+/// elements. Returns `WriteError::InvalidSetOrdering` if the
+/// elements are not in DER order.
+pub struct SetWriter<'a, E: From<WriteError> = WriteError> {
+    f: &'a dyn Fn(&mut SetElementWriter<'_>) -> Result<(), E>,
+}
+
+impl<'a, E: From<WriteError>> SetWriter<'a, E> {
+    #[inline]
+    pub fn new(f: &'a dyn Fn(&mut SetElementWriter<'_>) -> Result<(), E>) -> Self {
+        SetWriter { f }
+    }
+}
+
+impl<E: From<WriteError>> SimpleAsn1Writable for SetWriter<'_, E> {
+    type Error = E;
+    const TAG: Tag = Tag::constructed(0x11);
+    fn write_data(&self, dest: &mut WriteBuf) -> Result<(), E> {
+        (self.f)(&mut SetElementWriter::new(dest))
+    }
+
+    fn data_length(&self) -> Option<usize> {
+        None
+    }
+}
+
+/// A writer for SET elements that checks DER ordering on each
+/// element written. Elements must be written in ascending order
+/// of their encoded bytes.
+pub struct SetElementWriter<'a> {
+    writer: Writer<'a>,
+    prev_start: Option<usize>,
+}
+
+impl<'a> SetElementWriter<'a> {
+    fn new(buf: &'a mut WriteBuf) -> Self {
+        SetElementWriter {
+            writer: Writer::new(buf),
+            prev_start: None,
+        }
+    }
+
+    /// Writes a single element, returning
+    /// `WriteError::InvalidSetOrdering` if it is out of order
+    /// relative to the previous element.
+    pub fn write_element<T: Asn1Writable>(&mut self, val: &T) -> Result<(), T::Error> {
+        let start = self.writer.buf.len();
+        self.writer.write_element(val)?;
+        let end = self.writer.buf.len();
+
+        // Nothing was written (e.g. Option::None), skip ordering check.
+        if start == end {
+            return Ok(());
+        }
+
+        if let Some(prev_start) = self.prev_start {
+            let prev = &self.writer.buf.as_slice()[prev_start..start];
+            let curr = &self.writer.buf.as_slice()[start..end];
+            if curr < prev {
+                return Err(WriteError::InvalidSetOrdering.into());
+            }
+        }
+
+        self.prev_start = Some(start);
+        Ok(())
     }
 }
 
@@ -1882,24 +2120,11 @@ impl<'a, T: Asn1Readable<'a> + 'a> SimpleAsn1Readable<'a> for SetOf<'a, T> {
     #[inline]
     fn parse_data(data: &'a [u8]) -> ParseResult<Self> {
         parse(data, |p| {
-            let mut last_element: Option<Tlv<'a>> = None;
-            let mut i = 0;
-            while !p.is_empty() {
-                let el = p
-                    .read_tlv()
-                    .map_err(|e| e.add_location(ParseLocation::Index(i)))?;
-                if let Some(last_el) = last_element {
-                    if el.full_data < last_el.full_data {
-                        return Err(ParseError::new(ParseErrorKind::InvalidSetOrdering)
-                            .add_location(ParseLocation::Index(i)));
-                    }
-                }
-                last_element = Some(el);
+            validate_set_ordering(p, |el, i| {
                 el.parse::<T>()
                     .map_err(|e| e.add_location(ParseLocation::Index(i)))?;
-                i += 1;
-            }
-            Ok(())
+                Ok(())
+            })
         })?;
         Ok(SetOf::new(data))
     }
@@ -1921,8 +2146,9 @@ impl<'a, T: Asn1Readable<'a>> Iterator for SetOf<'a, T> {
 }
 
 impl<'a, T: Asn1Readable<'a> + Asn1Writable> SimpleAsn1Writable for SetOf<'a, T> {
+    type Error = <T as Asn1Writable>::Error;
     const TAG: Tag = Tag::constructed(0x11);
-    fn write_data(&self, dest: &mut WriteBuf) -> WriteResult {
+    fn write_data(&self, dest: &mut WriteBuf) -> Result<(), Self::Error> {
         let mut w = Writer::new(dest);
         // We are known to be ordered correctly because that's an invariant for
         // `self`, so we don't need to sort here.
@@ -1956,8 +2182,9 @@ impl<T: Asn1Writable, V: Borrow<[T]>> SetOfWriter<'_, T, V> {
 }
 
 impl<T: Asn1Writable, V: Borrow<[T]>> SimpleAsn1Writable for SetOfWriter<'_, T, V> {
+    type Error = T::Error;
     const TAG: Tag = Tag::constructed(0x11);
-    fn write_data(&self, dest: &mut WriteBuf) -> WriteResult {
+    fn write_data(&self, dest: &mut WriteBuf) -> Result<(), Self::Error> {
         let vals = self.vals.borrow();
         if vals.is_empty() {
             return Ok(());
@@ -2032,9 +2259,10 @@ impl<'a, T: SimpleAsn1Readable<'a>, const TAG: u32> SimpleAsn1Readable<'a>
 }
 
 impl<T: SimpleAsn1Writable, const TAG: u32> SimpleAsn1Writable for Implicit<T, { TAG }> {
+    type Error = T::Error;
     const TAG: Tag = crate::implicit_tag(TAG, T::TAG);
 
-    fn write_data(&self, dest: &mut WriteBuf) -> WriteResult {
+    fn write_data(&self, dest: &mut WriteBuf) -> Result<(), Self::Error> {
         self.inner.write_data(dest)
     }
 
@@ -2078,8 +2306,9 @@ impl<'a, T: Asn1Readable<'a>, const TAG: u32> SimpleAsn1Readable<'a> for Explici
 }
 
 impl<T: Asn1Writable, const TAG: u32> SimpleAsn1Writable for Explicit<T, { TAG }> {
+    type Error = T::Error;
     const TAG: Tag = crate::explicit_tag(TAG);
-    fn write_data(&self, dest: &mut WriteBuf) -> WriteResult {
+    fn write_data(&self, dest: &mut WriteBuf) -> Result<(), Self::Error> {
         Writer::new(dest).write_element(&self.inner)
     }
     fn data_length(&self) -> Option<usize> {
@@ -2101,10 +2330,12 @@ impl<'a, T: Asn1Readable<'a>, U: Asn1DefinedByReadable<'a, T>, const TAG: u32>
 impl<T: Asn1Writable, U: Asn1DefinedByWritable<T>, const TAG: u32> Asn1DefinedByWritable<T>
     for Explicit<U, { TAG }>
 {
+    type Error = U::Error;
+
     fn item(&self) -> &T {
         self.as_inner().item()
     }
-    fn write(&self, dest: &mut Writer<'_>) -> WriteResult {
+    fn write(&self, dest: &mut Writer<'_>) -> Result<(), Self::Error> {
         dest.write_tlv(
             crate::explicit_tag(TAG),
             self.as_inner().encoded_length(),
@@ -2136,6 +2367,8 @@ impl<'a, T: Asn1Readable<'a>> Asn1Readable<'a> for DefinedByMarker<T> {
 }
 
 impl<T: Asn1Writable> Asn1Writable for DefinedByMarker<T> {
+    type Error = WriteError;
+
     fn write(&self, _: &mut Writer<'_>) -> WriteResult {
         panic!("write() should never be called on a DefinedByMarker")
     }
@@ -2215,6 +2448,15 @@ mod tests {
     }
 
     #[test]
+    fn test_tlv_tag_bytes() {
+        let tlv = parse_single::<Tlv<'_>>(b"\x01\x03abc").unwrap();
+        assert_eq!(tlv.tag_bytes(), b"\x01");
+
+        let tlv_long = parse_single::<Tlv<'_>>(b"\x1f\x1f\x03abc").unwrap();
+        assert_eq!(tlv_long.tag_bytes(), b"\x1f\x1f");
+    }
+
+    #[test]
     fn test_tlv_data() {
         let tlv = parse_single::<Tlv<'_>>(b"\x01\x03abc").unwrap();
         assert_eq!(tlv.data(), b"abc");
@@ -2258,6 +2500,39 @@ mod tests {
             OwnedBigInt::new(b"\x01".to_vec()).unwrap().as_bytes(),
             b"\x01"
         );
+    }
+
+    #[test]
+    fn test_bigint_bit_length() {
+        for (value, expected) in [
+            (0, 0),
+            (1, 1),
+            (2, 2),
+            (3, 2),
+            (127, 7),
+            (128, 8),
+            (255, 8),
+            (256, 9),
+            (65535, 16),
+            (65536, 17),
+            (-1, 1),
+            (-2, 2),
+            (-3, 2),
+            (-127, 7),
+            (-128, 8),
+            (-129, 8),
+            (-255, 8),
+            (-256, 9),
+            (-65535, 16),
+            (-65536, 17),
+        ] {
+            let der = crate::write_single(&value).unwrap();
+            let bigint: BigInt<'_> = parse_single(&der).unwrap();
+            assert_eq!(bigint.bit_length(), expected);
+
+            let owned: OwnedBigInt = parse_single(&der).unwrap();
+            assert_eq!(owned.bit_length(), expected);
+        }
     }
 
     #[test]
