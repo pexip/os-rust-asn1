@@ -13,7 +13,7 @@
 edition = "2021"
 rust-version = "1.83.0"
 name = "asn1"
-version = "0.23.0"
+version = "0.24.1"
 authors = ["Alex Gaynor <alex.gaynor@gmail.com>"]
 build = false
 autolib = false
@@ -62,7 +62,7 @@ path = "benches/basic.rs"
 harness = false
 
 [dependencies.asn1_derive]
-version = "0.23.0"
+version = "0.24.1"
 
 [dependencies.itoa]
 version = "1.0.11"
