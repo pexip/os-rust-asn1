@@ -4,9 +4,9 @@ index 713e815..d2845c5 100644
 --- a/src/lib.rs
 +++ b/src/lib.rs
 @@ -163,6 +163,7 @@ pub use crate::types::{
-     PrintableString, Sequence, SequenceOf, SequenceOfWriter, SequenceWriter, SetOf, SetOfWriter,
-     SimpleAsn1Readable, SimpleAsn1Writable, Tlv, UniversalString, UtcTime, Utf8String,
-     VisibleString, X509GeneralizedTime,
+     PrintableString, Sequence, SequenceOf, SequenceOfWriter, SequenceWriter, Set, SetElementWriter,
+     SetOf, SetOfWriter, SetWriter, SimpleAsn1Readable, SimpleAsn1Writable, Tlv, UniversalString,
+     UtcTime, Utf8String, VisibleString, X509GeneralizedTime,
 +    BigDodgyPaddedInt,
  };
  pub use crate::writer::{write, write_single, WriteBuf, WriteError, WriteResult, Writer};
@@ -17,7 +17,7 @@ index d31f6ea..6c3342b 100644
 +++ b/src/parser.rs
 @@ -373,6 +373,7 @@ mod tests {
          OwnedBigInt, OwnedBigUint, OwnedBitString, ParseError, ParseErrorKind, ParseLocation,
-         ParseResult, PrintableString, Sequence, SequenceOf, SetOf, Tag, Tlv, UniversalString,
+         ParseResult, PrintableString, Sequence, SequenceOf, Set, SetOf, Tag, Tlv, UniversalString,
          UtcTime, Utf8String, VisibleString, X509GeneralizedTime,
 +        BigDodgyPaddedInt,
      };
@@ -87,7 +87,7 @@ index 0ad2040..e39d5be 100644
      }
  
      // Reject negatives for unsigned types.
-@@ -976,6 +981,58 @@ impl SimpleAsn1Writable for OwnedBigInt
+@@ -976,6 +981,65 @@ impl SimpleAsn1Writable for OwnedBigInt
      const TAG: Tag = Tag::primitive(0x02);
      fn write_data(&self, dest: &mut WriteBuf) -> WriteResult {
          dest.push_slice(self.as_bytes())
@@ -131,6 +131,12 @@ index 0ad2040..e39d5be 100644
 +    pub fn is_negative(&self) -> bool {
 +        self.data[0] & 0x80 == 0x80
 +    }
++
++    /// Returns the number of significant bits in the integer's
++    /// magnitude (absolute value). Returns 0 for a value of 0.
++    pub fn bit_length(&self) -> usize {
++        bigint_bit_length(self.data)
++    }
 +}
 +
 +impl<'a> SimpleAsn1Readable<'a> for BigDodgyPaddedInt<'a> {
@@ -140,6 +146,7 @@ index 0ad2040..e39d5be 100644
 +    }
 +}
 +impl<'a> SimpleAsn1Writable for BigDodgyPaddedInt<'a> {
++    type Error = WriteError;
 +    const TAG: Tag = Tag::primitive(0x02);
 +    fn write_data(&self, dest: &mut WriteBuf) -> WriteResult {
 +        dest.push_slice(self.as_bytes())
